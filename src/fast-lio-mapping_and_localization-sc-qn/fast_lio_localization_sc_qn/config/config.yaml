@@ -12,7 +12,7 @@ match:
   quatro_nano_gicp_voxel_resolution: 0.1        # voxel resolution to use Quatro and Nano-GICP matching
   scancontext_max_correspondence_distance: 100000.0 # this is used for candidate trimming after ScanContext
 
-nano_gicp:                                      # all values are from Nano-GICP official github (Direct LiDAR Odometry)
+nano_gicp:                                      # 全局重定位阶段使用：all values are from Nano-GICP official github (Direct LiDAR Odometry)
   thread_number: 0                              # if 0, max number of core
   icp_score_threshold: 1.0                      # lower is more accurate, for map-scan matching
   correspondences_number: 15
@@ -23,6 +23,31 @@ nano_gicp:                                      # all values are from Nano-GICP 
   ransac:
     max_iter: 30
     outlier_rejection_threshold: 1.0
+
+# 局部持续跟踪阶段专用 Nano-GICP 参数（与全局重定位解耦）
+# 局部跟踪时已有 FAST-LIO 提供较准确的初值，收紧距离与评分阈值可将动态变化的货物点作为外点剔除，
+# 防止靠墙死胡同等货位变化剧烈的区域将位姿错误拉偏或拉翻
+local_nano_gicp:
+  thread_number: 0                              # 0 表示使用最大 CPU 核心数
+  icp_score_threshold: 0.35                     # 局部精配准得分阈值（越低越严格，原 1.0 过松）
+  correspondences_number: 15
+  max_correspondence_distance: 1.5              # 局部搜索最大对应点距离 [m]（原 35.0 极易误吸附到其他货堆/地面）
+  max_iter: 32
+  transformation_epsilon: 0.01
+  euclidean_fitness_epsilon: 0.01
+  ransac:
+    max_iter: 30
+    outlier_rejection_threshold: 0.4            # RANSAC 外点剔除阈值 [m]，收紧以抵抗动态货物干扰
+
+# 局部持续跟踪安全门控与平地 3-DoF 约束参数（针对物流仓库平地 + 对称通道场景）
+local_tracking:
+  enforce_2d_correction: true                   # true：平地仓库强制将局部纠偏投影为 3-DoF (x, y, yaw)，置零 roll/pitch/dz，彻底杜绝 3D 侧翻
+  max_trans_xy: 0.5                             # 单次局部纠偏允许的最大平面平移跳变 [m]，超过则拒收并沿用 FAST-LIO
+  max_trans_z: 0.2                              # 单次局部纠偏允许的最大 Z 轴高度跳变 [m]
+  max_tilt_deg: 5.0                             # 单次局部纠偏允许的最大倾斜角（Roll/Pitch 合角）变化 [deg]
+  max_yaw_deg: 15.0                             # 单次局部纠偏允许的最大航向角（Yaw）变化 [deg]
+  enable_auto_relocalization: false             # 强烈建议在对称仓库关闭：防止连续失配后中途自动退回全图 ScanContext 盲搜导致跨通道瞬移
+  max_failure_count: 40                         # 仅当 enable_auto_relocalization=true 时生效：连续失败此次数后退回全局重定位
 
 quatro:                                         # all values are from Quatro official github
   enable: true                                  # whether or not to use quatro, if false -> FAST-LIO-SAM-N (Nano-GICP only)

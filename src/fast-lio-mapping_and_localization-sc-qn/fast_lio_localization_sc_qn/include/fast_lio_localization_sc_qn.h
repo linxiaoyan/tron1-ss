@@ -4,6 +4,7 @@
 ///// common headers
 #include <ctime>
 #include <cmath>
+#include <algorithm>
 #include <chrono> //time check
 #include <vector>
 #include <mutex>
@@ -58,7 +59,7 @@ private:
     ///// basic params
     std::string map_frame_;
     ///// shared data - odom and pcd
-    std::mutex keyframes_mutex_, vis_mutex_;
+    std::mutex keyframes_mutex_, vis_mutex_, tf_mutex_;
     bool is_initialized_ = false;
     int current_keyframe_idx_ = 0;
     PosePcd last_keyframe_;
@@ -67,6 +68,14 @@ private:
     ///// map match
     double keyframe_dist_thr_,temp_keyframe_dist_thr_;
     double voxel_res_;
+    ///// 局部持续跟踪安全门控与平地 3-DoF 约束参数
+    bool enforce_2d_local_correction_ = true;
+    double local_max_trans_xy_ = 0.5;
+    double local_max_trans_z_ = 0.2;
+    double local_max_tilt_deg_ = 5.0;
+    double local_max_yaw_deg_ = 15.0;
+    bool enable_auto_relocalization_ = false;
+    int max_local_failure_count_ = 40;
     ///// visualize
     bool saved_map_vis_switch_ = true;
     tf::TransformBroadcaster broadcaster_;
@@ -121,6 +130,9 @@ private:
     // methods
     void updateOdomsAndPaths(const PosePcd &pose_pcd_in);
     bool checkIfKeyframe(const PosePcd &pose_pcd_in, const PosePcd &latest_pose_pcd);
+    // 局部持续跟踪配准结果安全门控与平地 3-DoF (x, y, yaw) 投影，防止错误配准拉偏或侧翻
+    bool validateAndConstrainLocalCorrection(const Eigen::Matrix4d &pose_before,
+                                             Eigen::Matrix4d &pose_between) const;
     visualization_msgs::Marker getMatchMarker(const std::vector<std::pair<pcl::PointXYZ, pcl::PointXYZ>> &match_xyz_pairs);
     void loadMap(const std::string &saved_map_path);
     // cb

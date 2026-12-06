@@ -57,7 +57,8 @@ struct MapMatcherConfig
     int num_submap_keyframes_ = 10;
     double voxel_res_ = 0.1;
     double scancontext_max_correspondence_distance_;
-    NanoGICPConfig gicp_config_;
+    NanoGICPConfig gicp_config_;       // 全局重定位阶段使用的 Nano-GICP 参数
+    NanoGICPConfig local_gicp_config_; // 局部持续跟踪阶段专用的紧凑型 Nano-GICP 参数
     QuatroConfig quatro_config_;
 };
 
@@ -73,7 +74,8 @@ class MapMatcher
 {
 private:
     SCManager sc_manager_;
-    nano_gicp::NanoGICP<PointType, PointType> nano_gicp_;
+    nano_gicp::NanoGICP<PointType, PointType> nano_gicp_;       // 全局重定位用 GICP（搜索距离较宽）
+    nano_gicp::NanoGICP<PointType, PointType> local_nano_gicp_; // 局部跟踪用 GICP（搜索距离与外点阈值严格收紧）
     std::shared_ptr<quatro<PointType>> quatro_handler_ = nullptr;
     int closest_keyframe_idx_ = -1;
     pcl::PointCloud<PointType>::Ptr src_cloud_;
@@ -96,6 +98,9 @@ public:
                               const bool enable_quatro);
     RegistrationOutput icpAlignment(const pcl::PointCloud<PointType> &src,
                                     const pcl::PointCloud<PointType> &dst);
+    // 局部持续跟踪专用 GICP 配准接口：使用收紧后的 local_nano_gicp_ 参数抵抗动态货物外点干扰
+    RegistrationOutput localIcpAlignment(const pcl::PointCloud<PointType> &src,
+                                         const pcl::PointCloud<PointType> &dst);
     RegistrationOutput coarseToFineAlignment(const pcl::PointCloud<PointType> &src,
                                              const pcl::PointCloud<PointType> &dst);
     RegistrationOutput performMapMatcher(const PosePcd &query_keyframe,

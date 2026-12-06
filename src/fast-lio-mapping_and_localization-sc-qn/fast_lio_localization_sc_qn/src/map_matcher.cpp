@@ -4,8 +4,9 @@ MapMatcher::MapMatcher(const MapMatcherConfig &config)
 {
     config_ = config;
     const auto &gc = config_.gicp_config_;
+    const auto &lgc = config_.local_gicp_config_;
     const auto &qc = config_.quatro_config_;
-    ////// nano_gicp init
+    ////// nano_gicp init（全局重定位阶段使用）
     nano_gicp_.setNumThreads(gc.nano_thread_number_);
     nano_gicp_.setCorrespondenceRandomness(gc.nano_correspondences_number_);
     nano_gicp_.setMaximumIterations(gc.nano_max_iter_);
@@ -14,6 +15,15 @@ MapMatcher::MapMatcher(const MapMatcherConfig &config)
     nano_gicp_.setTransformationEpsilon(gc.transformation_epsilon_);
     nano_gicp_.setEuclideanFitnessEpsilon(gc.euclidean_fitness_epsilon_);
     nano_gicp_.setRANSACOutlierRejectionThreshold(gc.ransac_outlier_rejection_threshold_);
+    ////// local_nano_gicp init（局部持续跟踪阶段专用：收紧最大对应距离与 RANSAC 外点阈值，防止动态货物拉偏位姿）
+    local_nano_gicp_.setNumThreads(lgc.nano_thread_number_);
+    local_nano_gicp_.setCorrespondenceRandomness(lgc.nano_correspondences_number_);
+    local_nano_gicp_.setMaximumIterations(lgc.nano_max_iter_);
+    local_nano_gicp_.setRANSACIterations(lgc.nano_ransac_max_iter_);
+    local_nano_gicp_.setMaxCorrespondenceDistance(lgc.max_corr_dist_);
+    local_nano_gicp_.setTransformationEpsilon(lgc.transformation_epsilon_);
+    local_nano_gicp_.setEuclideanFitnessEpsilon(lgc.euclidean_fitness_epsilon_);
+    local_nano_gicp_.setRANSACOutlierRejectionThreshold(lgc.ransac_outlier_rejection_threshold_);
     ////// quatro init
     quatro_handler_ = std::make_shared<quatro<PointType>>(qc.fpfh_normal_radius_,
                                                           qc.fpfh_radius_,
@@ -69,22 +79,19 @@ PcdPair MapMatcher::setSrcAndDstCloud(const PosePcd &query_keyframe,
     src_out = transformPcd(query_keyframe.pcd_, query_keyframe.pose_corrected_eig_);
     if (enable_quatro)
     {
-        for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
-        {
-            if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
-            {
-                dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
-            }
-        }
+        // Quatro 粗配准需要计算 FPFH 特征，点数过多会显著拖慢求解速度，因此仅取最近的单帧关键帧；
+        // [修复] 删除原先此处拼接 submap 后又立刻被下一行单帧覆盖的冗余循环
         dst_accum = transformPcd(saved_keyframes[dst_idx].pcd_, saved_keyframes[dst_idx].pose_eig_);
     }
     else
     {
-        // For ICP matching,
-        // empirically scan-to-submap matching works better
-        for (int i = dst_idx - submap_range; i < dst_idx + submap_range + 1; ++i)
+        // 局部持续跟踪 / 纯 GICP 精配准采用“当前帧对局部子图（scan-to-submap）”匹配：
+        // 拼接目标关键帧前后 submap_range 帧形成更完整的建筑固定结构（墙体/立柱/通道口），
+        // 显著提升在仓库货位变化与死胡同遮挡场景下的配准稳定性。
+        // [修复] 原代码上界为 size() - 1 漏掉了最后一帧，此处修正为 size()
+        for (int i = dst_idx - submap_range; i <= dst_idx + submap_range; ++i)
         {
-            if (i >= 0 && i < static_cast<int>(saved_keyframes.size() - 1))
+            if (i >= 0 && i < static_cast<int>(saved_keyframes.size()))
             {
                 dst_accum += transformPcd(saved_keyframes[i].pcd_, saved_keyframes[i].pose_eig_);
             }
@@ -117,6 +124,42 @@ RegistrationOutput MapMatcher::icpAlignment(const pcl::PointCloud<PointType> &sr
         reg_output.is_valid_ = true;
         reg_output.is_converged_ = true;
         reg_output.pose_between_eig_ = nano_gicp_.getFinalTransformation().cast<double>();
+    }
+    return reg_output;
+}
+
+RegistrationOutput MapMatcher::localIcpAlignment(const pcl::PointCloud<PointType> &src,
+                                                 const pcl::PointCloud<PointType> &dst)
+{
+    RegistrationOutput reg_output;
+    aligned_.clear();
+    if (src.empty() || dst.empty())
+    {
+        return reg_output;
+    }
+
+    // 同步更新可视化调试点云（便于在 RViz 中实时观察局部跟踪的源点云与子图）
+    *src_cloud_ = src;
+    *dst_cloud_ = dst;
+
+    pcl::PointCloud<PointType>::Ptr src_cloud(new pcl::PointCloud<PointType>());
+    pcl::PointCloud<PointType>::Ptr dst_cloud(new pcl::PointCloud<PointType>());
+    *src_cloud = src;
+    *dst_cloud = dst;
+
+    // 使用局部跟踪专用 local_nano_gicp_（最大对应距离、RANSAC 外点阈值和得分阈值均严格收紧）
+    local_nano_gicp_.setInputSource(src_cloud);
+    local_nano_gicp_.calculateSourceCovariances();
+    local_nano_gicp_.setInputTarget(dst_cloud);
+    local_nano_gicp_.calculateTargetCovariances();
+    local_nano_gicp_.align(aligned_);
+
+    reg_output.score_ = local_nano_gicp_.getFitnessScore();
+    if (local_nano_gicp_.hasConverged() && reg_output.score_ < config_.local_gicp_config_.icp_score_thr_)
+    {
+        reg_output.is_valid_ = true;
+        reg_output.is_converged_ = true;
+        reg_output.pose_between_eig_ = local_nano_gicp_.getFinalTransformation().cast<double>();
     }
     return reg_output;
 }
