@@ -1,5 +1,16 @@
-alpha_v: 0.2 # 0.2 by default
-alpha_w: 0.2 # 0.2 by default
-raw_cmd_topic: "cmd_vel" # raw_cmd_vel by default
-cmd_topic: "smooth_cmd_vel" # cmd_vel by default
-cmd_rate: 30.0 # 30.0 Hz by default
+alpha_v: 0.2 # 线速度 EMA 平滑系数（0~1，越小越平滑）
+alpha_w: 0.2 # 角速度 EMA 平滑系数（0~1，越小越平滑）
+raw_cmd_topic: "cmd_vel" # 订阅 move_base 输出的原始速度话题
+cmd_topic: "smooth_cmd_vel" # 发布平滑后的速度话题
+cmd_rate: 30.0 # 平滑器定时器频率 [Hz]
+enable_ema_to_robot: false # 是否把 EMA 平滑后的速度发给 TRON1（默认 false 保持原直通响应，若开启避障抖动可改为 true）
+
+# ===== 前向矩形安全框停障参数（有障碍只停不绕，障碍移开自动恢复） =====
+obstacle_stop_enable: true        # 是否启用前向停障保护
+scan_topic: "/scan"               # 订阅的 2D 激光扫描话题（由 pointcloud_to_laserscan 发布）
+stop_min_x: 0.15                  # 前向安全框最近距离 [m]（避开雷达自身盲区/机身）
+stop_max_x: 0.85                  # 前向安全框最远停障距离 [m]（按车速与制动距离调整）
+stop_half_width_y: 0.32           # 前向安全框半宽 [m]（总宽 0.64m，略宽于机身即可，避免窄通道两侧货堆误停）
+stop_min_points: 5                # 安全框内至少命中多少个有效激光点才判定有障碍（过滤单点噪点）
+obstacle_clear_delay: 0.5         # 障碍物移开后持续无障碍达到该时间 [s] 才恢复放行（防边缘闪烁反复启停）
+stop_rotation_on_obstacle: false  # 前方有障碍时是否连纯原地旋转也拦截（默认 false：仅拦截前进指令，允许死胡同底部原地掉头或后退离开）
