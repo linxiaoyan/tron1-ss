@@ -5,6 +5,7 @@
 #include <ctime>
 #include <cmath>
 #include <algorithm>
+#include <atomic>
 #include <chrono> //time check
 #include <vector>
 #include <mutex>
@@ -20,6 +21,7 @@
 #include <tf/transform_datatypes.h>   // createQuaternionFromRPY
 #include <tf_conversions/tf_eigen.h>  // tf <-> eigen
 #include <tf/transform_broadcaster.h> // broadcaster
+#include <std_msgs/Bool.h>
 #include <sensor_msgs/PointCloud2.h>
 #include <geometry_msgs/PoseStamped.h>
 #include <nav_msgs/Odometry.h>
@@ -88,6 +90,7 @@ private:
     ros::Publisher corrected_odom_pub_, corrected_path_pub_, odom_pub_, path_pub_;
     ros::Publisher corrected_current_pcd_pub_, realtime_pose_pub_, map_match_pub_,pubMapOdom;
     ros::Publisher saved_map_pub_;
+    ros::Publisher relocation_status_pub_;
     ros::Publisher debug_src_pub_, debug_dst_pub_, debug_coarse_aligned_pub_, debug_fine_aligned_pub_;
     ros::Timer match_timer_;
     // odom, pcd sync subscriber
@@ -135,13 +138,14 @@ private:
                                              Eigen::Matrix4d &pose_between) const;
     visualization_msgs::Marker getMatchMarker(const std::vector<std::pair<pcl::PointXYZ, pcl::PointXYZ>> &match_xyz_pairs);
     void loadMap(const std::string &saved_map_path);
+    void publishRelocationStatus(bool status);
     // cb
     void odomPcdCallback(const nav_msgs::OdometryConstPtr &odom_msg, const sensor_msgs::PointCloud2ConstPtr &pcd_msg);
     void matchingTimerFunc(const ros::TimerEvent &event);
 
     pcl::PointCloud<pcl::PointXYZI>::Ptr pose_cloud;
     pcl::KdTreeFLANN<pcl::PointXYZI> kdtree;
-    bool first_relocation_success = false;
+    std::atomic<bool> first_relocation_success{false};
     bool relocate_success_flag = false;
     nav_msgs::Odometry odomAftMapped;
     ros::Publisher pub_;

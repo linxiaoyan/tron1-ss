@@ -87,6 +87,8 @@ FastLioLocalizationScQn::FastLioLocalizationScQn(const ros::NodeHandle &n_privat
     realtime_pose_pub_ = nh_.advertise<geometry_msgs::PoseStamped>("/pose_stamped", 10);
     pubMapOdom = nh_.advertise<nav_msgs::Odometry> ("/odom", 10);
     saved_map_pub_ = nh_.advertise<sensor_msgs::PointCloud2>("/saved_map", 10, true);
+    relocation_status_pub_ = nh_.advertise<std_msgs::Bool>("/relocation_status", 10, true);
+    publishRelocationStatus(false);
     debug_src_pub_ = nh_.advertise<sensor_msgs::PointCloud2>("/src", 10);
     debug_dst_pub_ = nh_.advertise<sensor_msgs::PointCloud2>("/dst", 10);
     debug_coarse_aligned_pub_ = nh_.advertise<sensor_msgs::PointCloud2>("/coarse_aligned_quatro", 10);
@@ -127,7 +129,7 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
     
 
     // 仅在首次重定位完成后，将关键帧距离阈值从初始 0.1m 恢复为配置值（如 0.4m），加快前期重定位速度
-    if (first_relocation_success)
+    if (first_relocation_success.load())
     {
         keyframe_dist_thr_ = temp_keyframe_dist_thr_;
     }
@@ -217,6 +219,9 @@ void FastLioLocalizationScQn::odomPcdCallback(const nav_msgs::OdometryConstPtr &
 
 void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
 {
+    // 按 map_match_hz 周期持续上报当前重定位状态（配合 latch，确保新订阅者与状态监控都能及时获取）
+    publishRelocationStatus(first_relocation_success.load());
+
     if (!is_initialized_)
     {
         return;
@@ -238,7 +243,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
 
     static int count_failure = 0;
     RegistrationOutput reg_output;
-    const bool is_local_tracking = first_relocation_success;
+    const bool is_local_tracking = first_relocation_success.load();
     if (!is_local_tracking)
     {
         //// 2. 全局首次重定位分支：ScanContext 候选帧召回 + Quatro 粗配准 + Nano-GICP 精配准
@@ -308,7 +313,7 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         count_failure = 0;
         ROS_INFO("\033[1;32mMap matching accepted. Score: %.3f\033[0m", reg_output.score_);
         
-        if (!first_relocation_success)
+        if (!first_relocation_success.load())
         {
             tf_pose_vec.push_back(reg_output.pose_between_eig_.block<3, 1>(0, 3));
         
@@ -332,10 +337,14 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
 
         if (relocate_success_flag)
         {
-            first_relocation_success = true;
             {
                 std::lock_guard<std::mutex> lock(tf_mutex_);
                 last_corrected_TF_ = reg_output.pose_between_eig_ * last_corrected_TF_; // update TF
+            }
+            // 先更新修正变换矩阵再上报重定位成功，保证订阅者收到 true 时位姿与 TF 已对齐
+            if (!first_relocation_success.exchange(true))
+            {
+                publishRelocationStatus(true);
             }
             Eigen::Matrix4d TFed_pose = reg_output.pose_between_eig_ * last_keyframe_copy.pose_corrected_eig_;
             // correct poses in vis data
@@ -362,7 +371,8 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
         {
             ROS_WARN("[LocalTracking] Consecutive failures reached %d, resetting to global relocalization!", count_failure);
             relocate_success_flag = false;
-            first_relocation_success = false;
+            first_relocation_success.store(false);
+            publishRelocationStatus(false);
             count_failure = 0;
         }
         else if (is_local_tracking)
@@ -401,6 +411,13 @@ void FastLioLocalizationScQn::matchingTimerFunc(const ros::TimerEvent &event)
              duration_cast<microseconds>(t2_ - t1_).count() / 1e3,
              duration_cast<microseconds>(t3_ - t2_).count() / 1e3);
     return;
+}
+
+void FastLioLocalizationScQn::publishRelocationStatus(bool status)
+{
+    std_msgs::Bool status_msg;
+    status_msg.data = status;
+    relocation_status_pub_.publish(status_msg);
 }
 
 void FastLioLocalizationScQn::updateOdomsAndPaths(const PosePcd &pose_pcd_in)
